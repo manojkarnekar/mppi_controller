@@ -4,8 +4,6 @@ Pure numpy — no ROS2 dependencies. Consumed by the controller node which
 feeds robot state, path data, and costmap each cycle.
 """
 
-import csv
-import os
 import time
 import numpy as np
 
@@ -55,56 +53,6 @@ class MPPIOptimizer:
         # Warm-started control sequences
         self.control_sequence_vx = np.zeros(self.T)
         self.control_sequence_wz = np.zeros(self.T)
-
-        # CSV logging
-        self._csv_file = None
-        self._csv_writer = None
-        self._init_csv_log()
-
-    def _init_csv_log(self):
-        """Initialize CSV log file for tuning diagnostics.
-
-        Uses auto-incrementing run numbers: run_01.csv, run_02.csv, etc.
-        Each node restart creates a new file.
-        """
-        log_dir = os.path.expanduser('~/mppi_sim_ws/src/mppi_controller/logs')
-        os.makedirs(log_dir, exist_ok=True)
-
-        # Find next run number
-        existing = [f for f in os.listdir(log_dir) if f.startswith('run_') and f.endswith('.csv')]
-        if existing:
-            nums = []
-            for f in existing:
-                try:
-                    nums.append(int(f.split('_')[1].split('.')[0]))
-                except (IndexError, ValueError):
-                    pass
-            next_num = max(nums) + 1 if nums else 1
-        else:
-            next_num = 1
-
-        log_path = os.path.join(log_dir, f'run_{next_num:02d}.csv')
-        self._csv_file = open(log_path, 'w', newline='')
-        self._csv_writer = csv.writer(self._csv_file)
-        if self.logger:
-            self.logger.info(f'MPPI CSV log: {log_path}')
-        self._csv_writer.writerow([
-            'cycle', 'cmd_vx', 'cmd_wz',
-            'robot_x', 'robot_y',
-            'opt_ms',
-            'n_collision',
-            'CostCritic', 'PathFollowCritic', 'PathAlignCritic',
-            'PathAngleCritic',
-        ])
-        self._csv_file.flush()
-
-    def _write_csv_row(self, row_data):
-        """Write a single row to the CSV log."""
-        if self._csv_writer is not None:
-            self._csv_writer.writerow(row_data)
-            # Flush every 10 cycles to balance I/O and data freshness
-            if self._log_counter % 10 == 0:
-                self._csv_file.flush()
 
     def optimize(self, robot_state, data):
         """Run MPPI optimization and return best (cmd_vx, cmd_wz, all_failed).
@@ -202,21 +150,7 @@ class MPPIOptimizer:
                 f'cost=[{cost_min:.1f}, {cost_mean:.1f}, {cost_max:.1f}] '
                 f'vx_seq=[min={vx_min_val:.3f}, mean={vx_mean:.3f}]')
 
-        # 9. CSV logging — every cycle
-        n_collision = int(np.sum(costs > 1e5))
-        self._write_csv_row([
-            self._log_counter,
-            f'{cmd_vx:.3f}', f'{cmd_wz:.3f}',
-            f'{robot_state[0]:.2f}', f'{robot_state[1]:.2f}',
-            f'{1000*(t4-t0):.1f}',
-            n_collision,
-            f'{critic_mean_costs.get("CostCritic", 0):.2f}',
-            f'{critic_mean_costs.get("PathFollowCritic", 0):.2f}',
-            f'{critic_mean_costs.get("PathAlignCritic", 0):.2f}',
-            f'{critic_mean_costs.get("PathAngleCritic", 0):.2f}',
-        ])
-
-        # 10. Warm-start shift: shift left, repeat last element
+        # 9. Warm-start shift: shift left, repeat last element
         self.control_sequence_vx = np.roll(self.control_sequence_vx, -1)
         self.control_sequence_wz = np.roll(self.control_sequence_wz, -1)
         self.control_sequence_vx[-1] = self.control_sequence_vx[-2]

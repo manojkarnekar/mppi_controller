@@ -1,57 +1,53 @@
-scan_costmap_node:
-  ros__parameters:
-    execute_frame: 'odom'
-    resolution: 0.05               # m/cell
-    max_range_m: 8.0               # half-extent → 320x320 grid
-    min_range_m: 0.5               # filter ground returns near robot
-    decay_rate: 5                  # occupancy lost per scan if not refreshed
-
 mppi_controller:
   ros__parameters:
     # ── Controller node ──────────────────────────────────────────────────
     controller:
-      control_hz: 20.0
+      control_hz: 20.0              # Phase2c: was 30 — match production, reduce CPU 33%
       goal_tolerance: 0.20
 
       # Deadlock / recovery
-      deadlock_cycles_threshold: 40
-      wait_timeout_s: 30.0
-      wait_recheck_interval_s: 3.0
-      all_failed_cost_threshold: 100000.0
+      deadlock_cycles_threshold: 40       # ~2s at 20Hz before entering WAIT
+      wait_timeout_s: 30.0                # seconds in WAIT before aborting
+      wait_recheck_interval_s: 3.0        # seconds between optimizer rechecks in WAIT
+      all_failed_cost_threshold: 100000.0 # cost above which a trajectory is "failed"
 
-      # Goal blocked detection
+      # Goal blocked detection (TC8)
       goal_blocked_radius_m: 1.0
 
     # ── Costmap ──────────────────────────────────────────────────────────
     costmap:
-      inflation_radius: 0.55       # back to original — only path following for now
+      inflation_radius: 0.55         # meters — exponential decay around obstacles was 1.1
 
     # ── MPPI optimizer ───────────────────────────────────────────────────
     mppi:
-      iteration_count: 2
-      batch_size: 500
-      time_steps: 20
-      model_dt: 0.16               # 3.2s horizon
-      temperature: 0.3             # decisive — picks best path tracking trajectory
+      iteration_count: 2            # Phase2d: was 1 — second pass refines around improved mean (+1.8ms)
+      batch_size: 300               # Phase2c: was 500 — reduce CPU 40%, compensate with lower temperature
+      time_steps: 20                # Phase1: was 40
+      model_dt: 0.16                # Phase1: was 0.08 — maintains 3.2s horizon
+      temperature: 0.35             # Phase2d: was 0.3 — less greedy, smoother selection at K=300
 
       # Velocity limits
-      vx_max: 1.0
-      vx_min: 0.0
+      vx_max: 1.0                   # Phase2: restored from 0.8 — allow full speed
+      vx_min: 0.0                   # no reverse, robot should turn
       wz_max: 1.5
 
       # Acceleration limits
-      ax_max: 1.5                  # faster ramp-up for higher speed
-      ax_min: -1.5                 # firmer braking
+      ax_max: 1.0                   # Phase2c: was 0.8 — faster ramp-up (Nav2 default is 3.0)
+      ax_min: -1.0                  # Phase2c: was -0.8 — firm braking
+      az_max: 1.2                   # Phase4: was 2.0 — limits angular jerk, smoother turns
 
-      # Sampling noise — speed comes from vx_std, not far carrot
-      vx_std: 0.6                  # bold velocity sampling drives speed up
-      wz_std: 0.5                  # tight angular — accurate on curves
+      # Sampling noise std deviations
+      vx_std: 0.5                   # Phase2c: was 0.3 — ROOT FIX for slow speed, ~0.5× vx_max
+      wz_std: 0.4                   # Phase4: was 0.7 — tighter angular sampling reduces oscillation
 
       # Motion model
       motion_model: "unicycle"
 
+      # Output smoothing
+      wz_ema_alpha: 0.3             # Phase4: EMA filter on cmd_wz (0.0=max smooth, 1.0=no filter)
+
       # Visualization
-      visualize: true
+      visualize: false              # Phase3: disabled to save CPU during tuning
 
     # ── Path handler ─────────────────────────────────────────────────────
     path_handler:
@@ -60,65 +56,63 @@ mppi_controller:
       lookahead_points: 100
 
     # ── Critics ──────────────────────────────────────────────────────────
-    # Phase: path following only (obstacle avoidance tuned separately)
-    #
-    # Priority: PathAlign(8) > PathFollow(12) > PathAngle(2) > Cost(8)
-    # Speed comes from vx_std=0.6 + ax_max=1.5, NOT from a far carrot.
-    # Close carrot (offset=12) + strong alignment (weight=8) = fast + accurate.
-    # ─────────────────────────────────────────────────────────────────────
-
     ConstraintCritic:
-      enabled: false
+      enabled: false                 # Phase2c: produces 0 cost — motion model already clamps
       cost_weight: 4.0
       cost_power: 1
-      vx_max: 1.0
+      vx_max: 1.0                   # Phase2: restored — must match mppi.vx_max
       vx_min: 0.0
       wz_max: 1.5
 
     CostCritic:
       enabled: true
-      cost_weight: 8.0
+      cost_weight: 10.0              # Phase2c: was 6.0 — below PathFollow per Nav2 hierarchy
       cost_power: 1
       critical_cost: 300.0
       collision_cost: 1000000.0
       near_collision_cost: 253
       trajectory_point_step: 2
-      near_goal_distance: 0.3
+      near_goal_distance: 0.3       # was 0.5 — avoidance active closer to goal
 
     PathFollowCritic:
       enabled: true
-      cost_weight: 12.0            # strong forward pull
+      cost_weight: 10.0              # Phase2c: was 6.0 — primary speed driver (Nav2 hierarchy)
       cost_power: 1
-      offset_from_furthest: 12    # close carrot = accurate corner tracking
-      threshold_to_consider: 0.5
+      offset_from_furthest: 18      # was 20 — adjusted for T=20
+      threshold_to_consider: 0.8    # was 1.4 — active closer to goal
 
     PathAlignCritic:
       enabled: true
-      cost_weight: 8.0             # strong snap-back keeps robot on path at speed
+      cost_weight: 3.0              # Phase2c: was 4.0 — reduce to not fight speed
       cost_power: 1
-      max_path_occupancy_ratio: 0.15
+      max_path_occupancy_ratio: 0.07
       threshold_to_consider: 0.5
-      trajectory_point_step: 2
-      offset_from_furthest: 0
+      trajectory_point_step: 2      # was 4 — fewer total points at T=20
+      offset_from_furthest: 2       # was 20 — activate immediately
       use_path_orientations: false
-      lookahead_check_dist: 10
+      lookahead_check_dist: 20      # was 40 — adjusted for T=20
 
     PathAngleCritic:
       enabled: true
-      cost_weight: 2.0             # heading correction — important on curves
+      cost_weight: 2.0              # was 2.2
       cost_power: 1
-      offset_from_furthest: 2
+      offset_from_furthest: 2       # was 4 — activate sooner
       threshold_to_consider: 0.5
-      max_angle_to_furthest: 0.3  # tight ±17° — keeps heading aligned on curves
+      max_angle_to_furthest: 0.5    # was 0.785 — tighter heading (±29°)
 
     PreferForwardCritic:
-      enabled: false
-      cost_weight: 5.0
+      enabled: false                 # Phase2c: produces 0 cost with vx_min=0.0
+      cost_weight: 5.0              # was 15.0 — produces 0 cost, stop dominating
       cost_power: 1
-      threshold_to_consider: 0.5
+      threshold_to_consider: 0.5    # was 0.0 — disable near goal
 
     VelocityDeadbandCritic:
       enabled: false
       cost_weight: 35.0
       cost_power: 1
       deadband_velocities: [0.106, 0.0, 0.206]
+
+    SmoothnessCritic:
+      enabled: true
+      cost_weight: 5.0              # Phase4: penalise angular velocity jerk (Δwz between timesteps)
+      cost_power: 1

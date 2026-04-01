@@ -21,6 +21,7 @@
   <exec_depend>visualization_msgs</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>tf2_geometry_msgs</exec_depend>
+  <exec_depend>rcl_interfaces</exec_depend>
   <exec_depend>flo_utils</exec_depend>
   <exec_depend>flo_perception_control</exec_depend>
 
